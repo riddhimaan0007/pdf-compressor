@@ -11,6 +11,13 @@ QUALITY = {"low": 30, "medium": 50, "high": 75}
 MAX_BYTES = 20 * 1024 * 1024
 
 PAGE = """
+<style>
+    body { font-family: sans-serif; background: #001e4d; }
+    body { max-width: 420px; margin: 60px auto; padding: 30px; color: white; }
+    button, select { padding: 8px 12px; border-radius: 4px; }
+    a { color: #7fd1ff; }
+</style>
+
 <h1>PDF Compressor</h1>
 <form action = "/compress" method = "post" enctype = "multipart/form-data">
     <p><input type="file" name = "file" accept=".pdf" required></p>
@@ -56,8 +63,10 @@ def compress(file: UploadFile = File(...), level: str = Form("medium")):
 
     note = "<p>Already well compressed, so the original was kept.</p>" if result == data else""
     link = base64.b64encode(result).decode()
+    saved = 100 - len(result) * 100 // len(data) if data else 0
     return PAGE + f"""
     <p>{len(data) // 1024} KB &rarr; {len(result) // 1024} KB</p>
+    <p>Saved {saved}%</p>
     {note}
     <a href="data:application/pdf;base64,{link}" download="compressed.pdf">Download</a>
     """

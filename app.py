@@ -224,7 +224,13 @@ def convert_images(files: List[UploadFile] = File(...)):
         return PAGE + "<p>Could not convert these files. Please upload valid JPG, PNG, or WEBP images.</p>"
 
     link = base64.b64encode(result).decode()
+    if len(image_data) == 1:
+        base_name = Path(files[0].filename or "image").stem
+        download_name = f"{base_name}.pdf"
+    else:
+        base_name = Path(files[0].filename or "images").stem
+        download_name = f"{base_name}_merged.pdf"
     return PAGE + f"""
     <p>Converted {len(image_data)} image(s) &rarr; {len(result) // 1024} KB PDF</p>
-    <a href="data:application/pdf;base64,{link}" download="images.pdf">Download images.pdf</a>
+    <a href="data:application/pdf;base64,{link}" download="{download_name}">Download {download_name}</a>
     """

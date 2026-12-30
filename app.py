@@ -4,9 +4,10 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import HTMLResponse
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from typing import List
 from PIL import Image
+
 
 app = FastAPI()
 
@@ -101,6 +102,14 @@ PAGE = """
     <button type="submit">Convert to PDF</button>
 </form>
 
+<hr style="border: 0; border-top: 1px solid rgba(127, 209, 255, 0.3); margin: 32px 0;">
+
+<h2>PDF to Text</h2>
+<form action="/pdf-to-text" method="post" enctype="multipart/form-data">
+    <p><input type="file" name="file" accept=".pdf" required></p>
+    <button type="submit">Extract Text</button>
+</form>
+
 <script>
     const dropZone = document.getElementById("drop-zone");
     const fileInput = document.getElementById("file-input");
@@ -179,6 +188,17 @@ def images_to_pdf(image_bytes_list: List[bytes]) -> bytes:
     )
     return output.getvalue()
 
+def pdf_to_text(data: bytes) -> tuple[str, int]:
+    reader = PdfReader(io.BytesIO(data))
+    pages = []
+    has_text = False
+    for i, page in enumerate(reader.pages, start=1):
+        text = (page.extract_text() or "").strip()
+        if text:
+            has_text = True
+        pages.append(f"--- Page {i} ---\n{text}")
+    return ("\n\n".join(pages) if has_text else ""), len(reader.pages)
+
 @app.get("/", response_class=HTMLResponse)
 def home():
     return PAGE
@@ -234,3 +254,28 @@ def convert_images(files: List[UploadFile] = File(...)):
     <p>Converted {len(image_data)} image(s) &rarr; {len(result) // 1024} KB PDF</p>
     <a href="data:application/pdf;base64,{link}" download="{download_name}">Download {download_name}</a>
     """
+
+@app.post("/pdf-to-text", response_class=HTMLResponse)
+def extract_text(file: UploadFile = File(...)):
+    data = file.file.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        return PAGE + "<p>File is larger than 20MB.</p>"
+
+    try:
+        text, page_count = pdf_to_text(data)
+    except Exception:
+        return PAGE + "<p>Could not read this file. Is it a valid PDF without a password?</p>"
+
+    if not text.strip():
+        return PAGE + "<p>No selectable text found (this PDF may be scanned images).</p>"
+
+    text_bytes = text.encode("utf-8")
+    link = base64.b64encode(text_bytes).decode()
+    base_name = Path(file.filename or "document").stem
+    download_name = f"{base_name}.txt"
+
+    return PAGE + f"""
+    <p>Extracted {page_count} page(s) &rarr; {len(text_bytes) // 1024} KB text</p>
+    <a href="data:text/plain;charset=utf-8;base64,{link}" download="{download_name}">Download {download_name}</a>
+    """
+

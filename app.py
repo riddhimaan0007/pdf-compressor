@@ -1,9 +1,12 @@
 import base64
 import io
+from pathlib import Path
 
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import HTMLResponse
 from pypdf import PdfWriter
+from typing import List
+from PIL import Image
 
 app = FastAPI()
 
@@ -90,6 +93,14 @@ PAGE = """
     <p id="status">Compressing.... please wait.</p>
 </form>
 
+<hr style="border: 0; border-top: 1px solid rgba(127, 209, 255, 0.3); margin: 32px 0;">
+
+<h2>Images to PDF</h2>
+<form action="/images-to-pdf" method="post" enctype="multipart/form-data">
+    <p><input type="file" name="files" accept=".jpg, .jpeg, .png, .webp" multiple required></p>
+    <button type="submit">Convert to PDF</button>
+</form>
+
 <script>
     const dropZone = document.getElementById("drop-zone");
     const fileInput = document.getElementById("file-input");
@@ -147,6 +158,27 @@ def compress_pdf(data: bytes, quality: int) -> bytes:
 
     return result if len(result) < len(data) else data
 
+def images_to_pdf(image_bytes_list: List[bytes]) -> bytes:
+    pil_images = []
+    for data in image_bytes_list:
+        img = Image.open(io.BytesIO(data))
+        # PDF requires RGB (PNG/WEBP can have RGBA transparency)
+        if img.mode in ("RGBA", "LA", "P"):
+            img = img.convert("RGB")
+        pil_images.append(img)
+
+    if not pil_images:
+        raise ValueError("No valid images found")
+
+    output = io.BytesIO()
+    pil_images[0].save(
+        output,
+        format="PDF",
+        save_all=True,
+        append_images=pil_images[1:],
+    )
+    return output.getvalue()
+
 @app.get("/", response_class=HTMLResponse)
 def home():
     return PAGE
@@ -164,9 +196,35 @@ def compress(file: UploadFile = File(...), level: str = Form("medium")):
     note = "<p>Already well compressed, so the original was kept.</p>" if result == data else""
     link = base64.b64encode(result).decode()
     saved = 100 - len(result) * 100 // len(data) if data else 0
+    base_name = Path(file.filename or "document").stem
+    download_name = f"{base_name}_compressed.pdf"
     return PAGE + f"""
     <p>{len(data) // 1024} KB &rarr; {len(result) // 1024} KB</p>
     <p>Saved {saved}%</p>
     {note}
-    <a href="data:application/pdf;base64,{link}" download="compressed.pdf">Download</a>
+    <a href="data:application/pdf;base64,{link}" download="{download_name}">Download {download_name}</a>
+    """
+
+@app.post("/images-to-pdf", response_class=HTMLResponse)
+def convert_images(files: List[UploadFile] = File(...)):
+    image_data = []
+    total_size = 0
+
+    for f in files:
+        chunk = f.file.read(MAX_BYTES + 1)
+        total_size += len(chunk)
+        if total_size > MAX_BYTES:
+            return PAGE + "<p>Total image size is larger than 20MB.</p>"
+        if chunk:
+            image_data.append(chunk)
+
+    try:
+        result = images_to_pdf(image_data)
+    except Exception:
+        return PAGE + "<p>Could not convert these files. Please upload valid JPG, PNG, or WEBP images.</p>"
+
+    link = base64.b64encode(result).decode()
+    return PAGE + f"""
+    <p>Converted {len(image_data)} image(s) &rarr; {len(result) // 1024} KB PDF</p>
+    <a href="data:application/pdf;base64,{link}" download="images.pdf">Download images.pdf</a>
     """

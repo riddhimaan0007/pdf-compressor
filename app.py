@@ -4,9 +4,10 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import HTMLResponse
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter, Transformation
 from typing import List
 from PIL import Image
+
 
 
 app = FastAPI()
@@ -93,6 +94,7 @@ PAGE = """
     <button id="submit-btn" type="submit">Compress</button>
     <p id="status">Compressing.... please wait.</p>
 </form>
+{compress_result}
 
 <hr style="border: 0; border-top: 1px solid rgba(127, 209, 255, 0.3); margin: 32px 0;">
 
@@ -101,6 +103,7 @@ PAGE = """
     <p><input type="file" name="files" accept=".jpg, .jpeg, .png, .webp" multiple required></p>
     <button type="submit">Convert to PDF</button>
 </form>
+{images_result}
 
 <hr style="border: 0; border-top: 1px solid rgba(127, 209, 255, 0.3); margin: 32px 0;">
 
@@ -109,6 +112,18 @@ PAGE = """
     <p><input type="file" name="file" accept=".pdf" required></p>
     <button type="submit">Extract Text</button>
 </form>
+{text_result}
+
+<hr style="border: 0; border-top: 1px solid rgba(127, 209, 255, 0.3); margin: 32px 0;">
+
+<h2>Merge PDFs</h2>
+<form action="/merge-pdfs" method="post" enctype="multipart/form-data">
+    <p><input id="merge-input" type="file" name="files" accept=".pdf" multiple required></p>
+    <ul id="merge-list" style="list-style: none; padding: 0;"></ul>
+    <button type="submit">Merge PDFs</button>
+</form>
+{merge_result}
+
 
 <script>
     const dropZone = document.getElementById("drop-zone");
@@ -117,6 +132,9 @@ PAGE = """
     const form = document.getElementById("upload-form");
     const submitBtn = document.getElementById("submit-btn");
     const statusText = document.getElementById("status");
+    const mergeInput = document.getElementById("merge-input");
+    const mergeList = document.getElementById("merge-list");
+    const mergeStore = new DataTransfer();
 
     function showFileName(files) {
         fileName.textContent = files.length ? files[0].name : "";
@@ -148,9 +166,49 @@ PAGE = """
         submitBtn.textContent = "Compressing...";
         statusText.style.display = "block";
     });
+
+    function renderMergeList(){
+        mergeList.innerHTML = "";
+        Array.from(mergeStore.files).forEach((file, index) => {
+        const li = document.createElement("li");
+        li.textContent = `${file.name} `;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = "Remove";
+        btn.onclick = () => {
+            mergeStore.items.remove(index);
+            mergeInput.files = mergeStore.files;
+            renderMergeList();
+        };
+        li.appendChild(btn);
+        mergeList.appendChild(li);
+        });
+    }
+
+    mergeInput.addEventListener("change", () => {
+    for (const file of mergeInput.files) {
+        mergeStore.items.add(file);
+    }
+    mergeInput.files = mergeStore.files;
+    renderMergeList();
+});
 </script>
 
 """
+
+def render_page(
+    compress_result: str = "",
+    images_result: str = "",
+    text_result: str = "",
+    merge_result: str = "",
+) -> str:
+    return (
+        PAGE.replace("{compress_result}", compress_result)
+        .replace("{images_result}", images_result)
+        .replace("{text_result}", text_result)
+        .replace("{merge_result}", merge_result)
+    )
+
 
 def compress_pdf(data: bytes, quality: int) -> bytes:
     writer = PdfWriter(clone_from=io.BytesIO(data))
@@ -199,9 +257,36 @@ def pdf_to_text(data: bytes) -> tuple[str, int]:
         pages.append(f"--- Page {i} ---\n{text}")
     return ("\n\n".join(pages) if has_text else ""), len(reader.pages)
 
+
+
+def merge_pdfs(pdf_bytes_list: List[bytes]) -> bytes:
+    TARGET_WIDTH = 595.0  # Standard A4 width in PDF points
+    writer = PdfWriter()
+
+    for data in pdf_bytes_list:
+        reader = PdfReader(io.BytesIO(data))
+        for page in reader.pages:
+            writer.add_page(page)
+            added_page = writer.pages[-1]
+
+            w = float(added_page.mediabox.width)
+            h = float(added_page.mediabox.height)
+            if w > 0 and abs(w - TARGET_WIDTH) > 1:
+                scale = TARGET_WIDTH / w
+                added_page.add_transformation(Transformation().scale(scale, scale))
+                added_page.mediabox.upper_right = (w * scale, h * scale)
+
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+
+
+
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return PAGE
+    return render_page()
 
 @app.post("/compress", response_class=HTMLResponse)
 def compress(file: UploadFile = File(...), level: str = Form("medium")):
@@ -218,12 +303,13 @@ def compress(file: UploadFile = File(...), level: str = Form("medium")):
     saved = 100 - len(result) * 100 // len(data) if data else 0
     base_name = Path(file.filename or "document").stem
     download_name = f"{base_name}_compressed.pdf"
-    return PAGE + f"""
+    return render_page(compress_result=f"""
     <p>{len(data) // 1024} KB &rarr; {len(result) // 1024} KB</p>
     <p>Saved {saved}%</p>
     {note}
     <a href="data:application/pdf;base64,{link}" download="{download_name}">Download {download_name}</a>
-    """
+    """)
+
 
 @app.post("/images-to-pdf", response_class=HTMLResponse)
 def convert_images(files: List[UploadFile] = File(...)):
@@ -250,10 +336,11 @@ def convert_images(files: List[UploadFile] = File(...)):
     else:
         base_name = Path(files[0].filename or "images").stem
         download_name = f"{base_name}_merged.pdf"
-    return PAGE + f"""
+    return render_page(images_result=f"""
     <p>Converted {len(image_data)} image(s) &rarr; {len(result) // 1024} KB PDF</p>
     <a href="data:application/pdf;base64,{link}" download="{download_name}">Download {download_name}</a>
-    """
+    """)
+
 
 @app.post("/pdf-to-text", response_class=HTMLResponse)
 def extract_text(file: UploadFile = File(...)):
@@ -274,8 +361,38 @@ def extract_text(file: UploadFile = File(...)):
     base_name = Path(file.filename or "document").stem
     download_name = f"{base_name}.txt"
 
-    return PAGE + f"""
+    return render_page(text_result=f"""
     <p>Extracted {page_count} page(s) &rarr; {len(text_bytes) // 1024} KB text</p>
     <a href="data:text/plain;charset=utf-8;base64,{link}" download="{download_name}">Download {download_name}</a>
-    """
+    """)
+
+
+@app.post("/merge-pdfs", response_class=HTMLResponse)
+def merge(files: List[UploadFile] = File(...)):
+    pdf_data = []
+    total_size = 0
+
+    for f in files:
+        chunk = f.file.read(MAX_BYTES + 1)
+        total_size += len(chunk)
+        if total_size > MAX_BYTES:
+            return PAGE + "<p>Total PDF size is larger than 20MB.</p>"
+        if chunk:
+            pdf_data.append(chunk)
+
+    if len(pdf_data) < 2:
+        return PAGE + "<p>Please select at least 2 PDF files to merge.</p>"
+
+    try:
+        result = merge_pdfs(pdf_data)
+    except Exception as e:
+        return render_page(merge_result=f"<p>Error: {e}</p>")
+    link = base64.b64encode(result).decode()
+    base_name = Path(files[0].filename or "merged").stem
+    download_name = f"{base_name}_merged.pdf"
+
+    return render_page(merge_result=f"""
+    <p>Merged {len(pdf_data)} PDF(s) &rarr; {len(result) // 1024} KB</p>
+    <a href="data:application/pdf;base64,{link}" download="{download_name}">Download {download_name}</a>
+    """)
 

@@ -6,7 +6,8 @@ from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import HTMLResponse
 from pypdf import PdfReader, PdfWriter, Transformation
 from typing import List
-from PIL import Image
+from PIL import Image, ImageOps
+from html import escape
 
 
 
@@ -228,7 +229,7 @@ def compress_pdf(data: bytes, quality: int) -> bytes:
 def images_to_pdf(image_bytes_list: List[bytes]) -> bytes:
     pil_images = []
     for data in image_bytes_list:
-        img = Image.open(io.BytesIO(data))
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
         # PDF requires RGB (PNG/WEBP can have RGBA transparency)
         if img.mode in ("RGBA", "LA", "P"):
             img = img.convert("RGB")
@@ -292,17 +293,18 @@ def home():
 def compress(file: UploadFile = File(...), level: str = Form("medium")):
     data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        return PAGE + "<p>File is larger than 20MB.</p>"
+        return render_page(cpmpress_result="<p>File is larger than 20MB.</p>")
     try:
         result = compress_pdf(data, QUALITY.get(level, 50))
     except Exception:
-        return PAGE + "<p>Could not read this file. Is it a valid PDF without a password?</p>"
+        return render_page(compress_result="<p>Could not read this file. Is it a valid PDF without a password?</p>")
 
     note = "<p>Already well compressed, so the original was kept.</p>" if result == data else""
     link = base64.b64encode(result).decode()
     saved = 100 - len(result) * 100 // len(data) if data else 0
     base_name = Path(file.filename or "document").stem
     download_name = f"{base_name}_compressed.pdf"
+    download_name = escape(download_name)
     return render_page(compress_result=f"""
     <p>{len(data) // 1024} KB &rarr; {len(result) // 1024} KB</p>
     <p>Saved {saved}%</p>
@@ -320,14 +322,14 @@ def convert_images(files: List[UploadFile] = File(...)):
         chunk = f.file.read(MAX_BYTES + 1)
         total_size += len(chunk)
         if total_size > MAX_BYTES:
-            return PAGE + "<p>Total image size is larger than 20MB.</p>"
+            return render_page(images_result="<p>Total image size is larger than 20MB.</p>")
         if chunk:
             image_data.append(chunk)
 
     try:
         result = images_to_pdf(image_data)
     except Exception:
-        return PAGE + "<p>Could not convert these files. Please upload valid JPG, PNG, or WEBP images.</p>"
+        return render_page(images_result="<p>Could not convert these files. Please upload valid JPG, PNG, or WEBP images.</p>")
 
     link = base64.b64encode(result).decode()
     if len(image_data) == 1:
@@ -336,6 +338,7 @@ def convert_images(files: List[UploadFile] = File(...)):
     else:
         base_name = Path(files[0].filename or "images").stem
         download_name = f"{base_name}_merged.pdf"
+    download_name = escape(download_name)
     return render_page(images_result=f"""
     <p>Converted {len(image_data)} image(s) &rarr; {len(result) // 1024} KB PDF</p>
     <a href="data:application/pdf;base64,{link}" download="{download_name}">Download {download_name}</a>
@@ -346,20 +349,21 @@ def convert_images(files: List[UploadFile] = File(...)):
 def extract_text(file: UploadFile = File(...)):
     data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        return PAGE + "<p>File is larger than 20MB.</p>"
+        return render_page("<p>File is larger than 20MB.</p>")
 
     try:
         text, page_count = pdf_to_text(data)
     except Exception:
-        return PAGE + "<p>Could not read this file. Is it a valid PDF without a password?</p>"
+        return render_page("<p>Could not read this file. Is it a valid PDF without a password?</p>")
 
     if not text.strip():
-        return PAGE + "<p>No selectable text found (this PDF may be scanned images).</p>"
+        return render_page("<p>No selectable text found (this PDF may be scanned images).</p>")
 
     text_bytes = text.encode("utf-8")
     link = base64.b64encode(text_bytes).decode()
     base_name = Path(file.filename or "document").stem
     download_name = f"{base_name}.txt"
+    download_name = escape(download_name)
 
     return render_page(text_result=f"""
     <p>Extracted {page_count} page(s) &rarr; {len(text_bytes) // 1024} KB text</p>
@@ -376,12 +380,12 @@ def merge(files: List[UploadFile] = File(...)):
         chunk = f.file.read(MAX_BYTES + 1)
         total_size += len(chunk)
         if total_size > MAX_BYTES:
-            return PAGE + "<p>Total PDF size is larger than 20MB.</p>"
+            return render_page(merge_result="<p>Total PDF size is larger than 20MB.</p>")
         if chunk:
             pdf_data.append(chunk)
 
     if len(pdf_data) < 2:
-        return PAGE + "<p>Please select at least 2 PDF files to merge.</p>"
+        return render_page(merge_result="<p>Please select at least 2 PDF files to merge.</p>")
 
     try:
         result = merge_pdfs(pdf_data)
@@ -390,6 +394,7 @@ def merge(files: List[UploadFile] = File(...)):
     link = base64.b64encode(result).decode()
     base_name = Path(files[0].filename or "merged").stem
     download_name = f"{base_name}_merged.pdf"
+    download_name = escape(download_name)
 
     return render_page(merge_result=f"""
     <p>Merged {len(pdf_data)} PDF(s) &rarr; {len(result) // 1024} KB</p>
